@@ -155,7 +155,7 @@ static char *syscall_names[] = {
   [SYS_link]    = "link",
   [SYS_mkdir]   = "mkdir",
   [SYS_close]   = "close",
-  [SYS_getreadcount] = "getreadcount",   // your Part I syscall
+  [SYS_getreadcount] = "getreadcount",   
 };
 
 
