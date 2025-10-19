@@ -163,14 +163,26 @@ void
 syscall(void)
 {
   int num;
+  int retval = -1;
   struct proc *curproc = myproc();
 
   num = curproc->tf->eax;
-  if(num > 0 && num < NELEM(syscalls) && syscalls[num]) {
-    curproc->tf->eax = syscalls[num]();
+
+  if (num > 0 && num < NELEM(syscalls) && syscalls[num]) {
+    retval = syscalls[num]();          // invoke the handler
+    curproc->tf->eax = retval;         // return value to user
+
+    // Trace: "<name> -> <retval>"
+    if (num > 0 && num < NELEM(syscall_names) && syscall_names[num])
+      cprintf("%s -> %d\n", syscall_names[num], retval);
+    else
+      cprintf("syscall %d -> %d\n", num, retval);
+
   } else {
     cprintf("%d %s: unknown sys call %d\n",
             curproc->pid, curproc->name, num);
     curproc->tf->eax = -1;
   }
 }
+
+
