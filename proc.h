@@ -49,6 +49,8 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+  int tickets;       // how many tickets this proc owns (>= 1)
+  int sched_ticks;   // how many scheduler ticks this proc has run (accumulator)
 };
 
 // Process memory is laid out contiguously, low addresses first:

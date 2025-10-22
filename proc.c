@@ -20,6 +20,15 @@ extern void trapret(void);
 
 static void wakeup1(void *chan);
 
+
+// lottary
+static unsigned long rnd_next = 1;
+static int krand(void) {
+  rnd_next = rnd_next * 1103515245 + 12345;
+  return (unsigned int)(rnd_next >> 16) & 0x7FFF;
+}
+
+
 void
 pinit(void)
 {
@@ -75,6 +84,10 @@ allocproc(void)
 {
   struct proc *p;
   char *sp;
+
+  // lottary
+  p->tickets = 1;      // default
+  p->sched_ticks = 0;  // start counter at 0
 
   acquire(&ptable.lock);
 
@@ -183,6 +196,11 @@ fork(void)
   int i, pid;
   struct proc *np;
   struct proc *curproc = myproc();
+
+  // lottary
+  np->tickets = curproc->tickets;
+  np->sched_ticks = 0;      // child’s own runtime starts at 0
+
 
   // Allocate process.
   if((np = allocproc()) == 0){

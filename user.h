@@ -37,3 +37,8 @@ void* memset(void*, int, uint);
 void* malloc(uint);
 void free(void*);
 int atoi(const char*);
+
+
+//shce. lottary
+int settickets(int);
+int getpinfo(struct pstat *);
