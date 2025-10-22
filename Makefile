@@ -176,6 +176,7 @@ UPROGS=\
 	_kill\
 	_ln\
 	_ls\
+	_lotterytest\
 	_mkdir\
 	_rm\
 	_sh\

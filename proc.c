@@ -6,11 +6,43 @@
 #include "x86.h"
 #include "proc.h"
 #include "spinlock.h"
+#include "pstat.h"
 
 struct {
   struct spinlock lock;
   struct proc proc[NPROC];
 } ptable;
+
+
+int
+setproc_tickets(int n)
+{
+  if (n < 1) return -1;
+  struct proc *p = myproc();
+  acquire(&ptable.lock);
+  p->tickets = n;
+  release(&ptable.lock);
+  return 0;
+}
+
+int
+fill_pstat(struct pstat *ps)
+{
+  if (ps == 0) return -1;
+  acquire(&ptable.lock);
+  for (int i = 0; i < NPROC; i++) {
+    struct proc *p = &ptable.proc[i];
+    int in = (p->state != UNUSED);
+    ps->inuse[i]   = in;
+    ps->tickets[i] = in ? p->tickets     : 0;
+    ps->pid[i]     = in ? p->pid         : 0;
+    ps->ticks[i]   = in ? p->sched_ticks : 0;
+  }
+  release(&ptable.lock);
+  return 0;
+}
+
+
 
 static struct proc *initproc;
 
@@ -85,9 +117,6 @@ allocproc(void)
   struct proc *p;
   char *sp;
 
-  // lottary
-  p->tickets = 1;      // default
-  p->sched_ticks = 0;  // start counter at 0
 
   acquire(&ptable.lock);
 
@@ -102,6 +131,11 @@ found:
   p->state = EMBRYO;
   p->pid = nextpid++;
 
+
+  // lottary
+  p->tickets = 1;      // default
+  p->sched_ticks = 0;  // start counter at 0
+  
   release(&ptable.lock);
 
   // Allocate kernel stack.
@@ -197,9 +231,6 @@ fork(void)
   struct proc *np;
   struct proc *curproc = myproc();
 
-  // lottary
-  np->tickets = curproc->tickets;
-  np->sched_ticks = 0;      // child’s own runtime starts at 0
 
 
   // Allocate process.
@@ -227,6 +258,10 @@ fork(void)
   np->cwd = idup(curproc->cwd);
 
   safestrcpy(np->name, curproc->name, sizeof(curproc->name));
+
+  // lottary
+  np->tickets = curproc->tickets;
+  np->sched_ticks = 0;      // child’s own runtime starts at 0
 
   pid = np->pid;
 
@@ -337,42 +372,57 @@ wait(void)
 //  - swtch to start running that process
 //  - eventually that process transfers control
 //      via swtch back to the scheduler.
+
+
+
+//lottary
 void
 scheduler(void)
 {
   struct proc *p;
-  struct cpu *c = mycpu();
+
+  struct cpu *c = mycpu();  // <-- get this CPU
   c->proc = 0;
-  
+
   for(;;){
-    // Enable interrupts on this processor.
     sti();
 
-    // Loop over process table looking for process to run.
     acquire(&ptable.lock);
+    int total = 0;
     for(p = ptable.proc; p < &ptable.proc[NPROC]; p++){
-      if(p->state != RUNNABLE)
-        continue;
-
-      // Switch to chosen process.  It is the process's job
-      // to release ptable.lock and then reacquire it
-      // before jumping back to us.
-      c->proc = p;
-      switchuvm(p);
-      p->state = RUNNING;
-
-      swtch(&(c->scheduler), p->context);
-      switchkvm();
-
-      // Process is done running for now.
-      // It should have changed its p->state before coming back.
-      c->proc = 0;
+      if(p->state == RUNNABLE && p->tickets > 0)
+        total += p->tickets;
     }
-    release(&ptable.lock);
+    if(total == 0){
+      release(&ptable.lock);
+      continue;
+    }
 
+    int winner = krand() % total;
+    int sum = 0;
+    struct proc *chosen = 0;
+    for(p = ptable.proc; p < &ptable.proc[NPROC]; p++){
+      if(p->state != RUNNABLE || p->tickets <= 0) continue;
+      sum += p->tickets;
+      if(sum > winner){ chosen = p; break; }
+    }
+
+    if(chosen){
+      // --- run the winner using per-CPU pointer 'c' ---
+      c->proc = chosen;                // instead of 'proc = chosen;'
+      switchuvm(chosen);
+      chosen->state = RUNNING;
+      swtch(&c->scheduler, chosen->context);  // instead of '&cpu->scheduler'
+      switchkvm();
+      c->proc = 0;
+
+      if(chosen->state != UNUSED)
+        chosen->sched_ticks += 1;
+    }
+
+    release(&ptable.lock);
   }
 }
-
 // Enter scheduler.  Must hold only ptable.lock
 // and have changed proc->state. Saves and restores
 // intena because intena is a property of this

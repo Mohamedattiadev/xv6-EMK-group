@@ -9,39 +9,17 @@
 //lottary
 #include "pstat.h"
 #include "proc.h"
-// int settickets(int n)
-int
-sys_settickets(void)
-{
-  int n;
-  if(argint(0, &n) < 0) return -1;
-  if(n < 1) return -1;
 
-  struct proc *p = myproc();
-  acquire(&ptable.lock);
-  p->tickets = n;
-  release(&ptable.lock);
-  return 0;
+int sys_settickets(void){
+int n;
+if(argint(0, &n) < 0) return -1;
+return setproc_tickets(n);
 }
 
-// int getpinfo(struct pstat *ps)
-int
-sys_getpinfo(void)
-{
-  struct pstat *ps;
-  if(argptr(0, (void*)&ps, sizeof(*ps)) < 0)   // validate user pointer
-    return -1;
-
-  acquire(&ptable.lock);
-  for(int i = 0; i < NPROC; i++){
-    struct proc *p = &ptable.proc[i];
-    ps->inuse[i]   = (p->state != UNUSED);
-    ps->tickets[i] = (p->state != UNUSED) ? p->tickets : 0;
-    ps->pid[i]     = (p->state != UNUSED) ? p->pid     : 0;
-    ps->ticks[i]   = (p->state != UNUSED) ? p->sched_ticks : 0;
-  }
-  release(&ptable.lock);
-  return 0;
+int sys_getpinfo(void){
+struct pstat *ps;
+if(argptr(0, (void*)&ps, sizeof(*ps)) < 0) return -1;
+return fill_pstat(ps);
 }
 
 

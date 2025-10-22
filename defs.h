@@ -9,7 +9,9 @@ struct spinlock;
 struct sleeplock;
 struct stat;
 struct superblock;
-
+struct pstat;  // forward declaration
+int  setproc_tickets(int n);
+int  fill_pstat(struct pstat *ps);
 // bio.c
 void            binit(void);
 struct buf*     bread(uint, uint);
