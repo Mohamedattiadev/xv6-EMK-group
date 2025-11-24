@@ -170,6 +170,15 @@ growproc(int n)
       return -1;
   }
   curproc->sz = sz;
+
+  acquire(&ptable.lock);
+  for(struct proc *p = ptable.proc; p < &ptable.proc[NPROC]; p++){
+    if(p != curproc && p->state != UNUSED && p->pgdir == curproc->pgdir){
+      p->sz = sz;  // share same address space size
+    }
+  }
+  release(&ptable.lock);
+
   switchuvm(curproc);
   return 0;
 }
@@ -221,6 +230,58 @@ fork(void)
   return pid;
 }
 
+
+int
+clone(void (*fcn)(void*, void*), void *arg1, void *arg2, void *stack)
+{
+  struct proc *np;
+  uint sp;
+  int i;
+  struct proc *curproc = myproc();
+
+  // stack must be page-aligned
+  if(stack == 0 || (uint)stack % PGSIZE != 0)
+    return -1;
+
+  if((np = allocproc()) == 0)
+    return -1;
+
+  // share address space
+  np->pgdir = curproc->pgdir;
+  np->sz = curproc->sz;
+  np->parent = curproc;
+  np->isthread = 1;
+  np->ustack = stack;
+
+  // copy trapframe
+  *np->tf = *curproc->tf;
+
+  // user stack setup
+  sp = (uint)stack + PGSIZE;
+  sp -= 4; *(uint*)sp = 0xffffffff; // fake return
+  sp -= 4; *(uint*)sp = (uint)arg2;
+  sp -= 4; *(uint*)sp = (uint)arg1;
+
+  np->tf->esp = sp;
+  np->tf->eip = (uint)fcn;
+
+  // duplicate file descriptors
+  for(i = 0; i < NOFILE; i++)
+    if(curproc->ofile[i])
+      np->ofile[i] = filedup(curproc->ofile[i]);
+  np->cwd = idup(curproc->cwd);
+
+  safestrcpy(np->name, curproc->name, sizeof(curproc->name));
+
+  acquire(&ptable.lock);
+  np->state = RUNNABLE;
+  release(&ptable.lock);
+
+  return np->pid;
+}
+
+
+
 // Exit the current process.  Does not return.
 // An exited process remains in the zombie state
 // until its parent calls wait() to find out it exited.
@@ -261,6 +322,20 @@ exit(void)
     }
   }
 
+
+  int other = 0;
+  for(p = ptable.proc; p < &ptable.proc[NPROC]; p++){
+    if(p != curproc && p->state != UNUSED && p->pgdir == curproc->pgdir){
+      other = 1;   // another thread shares memory
+      break;
+    }
+  }
+
+  if(!other){
+    // last thread → free address space
+    freevm(curproc->pgdir);
+  }
+
   // Jump into the scheduler, never to return.
   curproc->state = ZOMBIE;
   sched();
@@ -281,9 +356,8 @@ wait(void)
     // Scan through table looking for exited children.
     havekids = 0;
     for(p = ptable.proc; p < &ptable.proc[NPROC]; p++){
-      if(p->parent != curproc)
-        continue;
-      havekids = 1;
+      if(p->parent != curproc || p->isthread)
+         continue;   // if parent of thread OR real thread then  skiphavekids = 1;
       if(p->state == ZOMBIE){
         // Found one.
         pid = p->pid;
