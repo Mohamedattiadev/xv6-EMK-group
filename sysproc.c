@@ -89,3 +89,39 @@ sys_uptime(void)
   release(&tickslock);
   return xticks;
 }
+
+
+int
+sys_clone(void)
+{
+  void (*fcn)(void*, void*);
+  void *arg1, *arg2, *stack;
+
+  // Fetch arguments from user space:
+  // arg 0: function pointer
+  if(argptr(0, (void*)&fcn, sizeof(fcn)) < 0)
+    return -1;
+  // arg 1: arg1
+  if(argptr(1, (void*)&arg1, sizeof(arg1)) < 0)
+    return -1;
+  // arg 2: arg2
+  if(argptr(2, (void*)&arg2, sizeof(arg2)) < 0)
+    return -1;
+  // arg 3: stack pointer
+  if(argptr(3, (void*)&stack, sizeof(stack)) < 0)
+    return -1;
+
+  return clone(fcn, arg1, arg2, stack);
+}
+
+int
+sys_join(void)
+{
+  void **stack;
+
+  // arg 0: pointer to void* (where kernel will store stack addr)
+  if(argptr(0, (void*)&stack, sizeof(stack)) < 0)
+    return -1;
+
+  return join(stack);
+}

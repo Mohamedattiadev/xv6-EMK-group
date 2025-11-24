@@ -104,3 +104,86 @@ memmove(void *vdst, const void *vsrc, int n)
     *dst++ = *src++;
   return vdst;
 }
+
+
+
+
+
+
+// atomic fetch_and_add using x86's xaddl instruction
+static inline uint
+fetch_and_add(volatile uint *var, uint value)
+{
+  asm volatile("lock; xaddl %0, %1"
+               : "+r"(value), "+m"(*var)
+               :
+               : "memory");
+  return value;
+}
+
+// Initialize the lock
+void
+lock_init(lock_t *lock)
+{
+  lock->ticket = 0;
+  lock->turn = 0;
+}
+
+// Acquire the lock (FIFO)
+void
+lock_acquire(lock_t *lock)
+{
+  uint my = fetch_and_add(&lock->ticket, 1); // take a ticket
+  while(lock->turn != my)                   // wait for your turn
+    ;
+}
+
+// Release the lock
+void
+lock_release(lock_t *lock)
+{
+  lock->turn++; // allow next ticket to enter
+}
+
+
+// Create a thread
+int
+thread_create(void (*start_routine)(void*, void*), void *arg1, void *arg2)
+{
+  void *stack;
+  int pid;
+
+  // allocate 2 pages to ensure we can align
+  stack = malloc(PGSIZE * 2);
+  if(stack == 0)
+    return -1;
+
+  // align stack to a 4096-byte boundary
+  if((uint)stack % PGSIZE){
+    stack = (void *) ((uint)stack + (PGSIZE - ((uint)stack % PGSIZE)));
+  }
+
+  pid = clone(start_routine, arg1, arg2, stack);
+  if(pid < 0){
+    // optional: free the memory (XV6 free sometimes unsafe)
+    return -1;
+  }
+
+  return pid;
+}
+
+// Wait for any thread to finish
+int
+thread_join(void)
+{
+  void *stack;
+  int pid = join(&stack);
+
+  if(pid < 0)
+    return -1;
+
+  // If you trust XV6 free(), uncomment:
+  // free(stack);
+
+  return pid;
+}
