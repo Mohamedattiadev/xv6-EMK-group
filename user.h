@@ -42,8 +42,8 @@ int atoi(const char*);
 #define PGSIZE 4096
 
 typedef struct {
-  uint ticket;
-  uint turn;
+  volatile uint ticket;
+  volatile uint turn;
 } lock_t;
 
 int thread_create(void (*start_routine)(void*, void*), void *arg1, void *arg2);

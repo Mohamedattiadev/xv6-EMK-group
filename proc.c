@@ -86,8 +86,10 @@ allocproc(void)
   return 0;
 
 found:
-  p->state = EMBRYO;
-  p->pid = nextpid++;
+  p->state    = EMBRYO;
+  p->pid      = nextpid++;
+  p->isthread = 0;
+  p->ustack   = 0;
 
   release(&ptable.lock);
 
@@ -160,6 +162,7 @@ growproc(int n)
 {
   uint sz;
   struct proc *curproc = myproc();
+  struct proc *p;
 
   sz = curproc->sz;
   if(n > 0){
@@ -171,10 +174,11 @@ growproc(int n)
   }
   curproc->sz = sz;
 
+  // Keep size consistent for all threads that share this address space.
   acquire(&ptable.lock);
-  for(struct proc *p = ptable.proc; p < &ptable.proc[NPROC]; p++){
+  for(p = ptable.proc; p < &ptable.proc[NPROC]; p++){
     if(p != curproc && p->state != UNUSED && p->pgdir == curproc->pgdir){
-      p->sz = sz;  // share same address space size
+      p->sz = sz;
     }
   }
   release(&ptable.lock);
@@ -182,6 +186,7 @@ growproc(int n)
   switchuvm(curproc);
   return 0;
 }
+
 
 // Create a new process copying p as the parent.
 // Sets up stack to return as if from system call.
@@ -235,37 +240,45 @@ int
 clone(void (*fcn)(void*, void*), void *arg1, void *arg2, void *stack)
 {
   struct proc *np;
+  struct proc *curproc = myproc();
   uint sp;
   int i;
-  struct proc *curproc = myproc();
 
-  // stack must be page-aligned
-  if(stack == 0 || (uint)stack % PGSIZE != 0)
+  // stack must be non-null and page-aligned
+if(stack == 0)
     return -1;
 
+  // Allocate process structure.
   if((np = allocproc()) == 0)
     return -1;
 
-  // share address space
-  np->pgdir = curproc->pgdir;
-  np->sz = curproc->sz;
-  np->parent = curproc;
+  // Share address space with parent.
+  np->pgdir   = curproc->pgdir;
+  np->sz      = curproc->sz;
+  np->parent  = curproc;
   np->isthread = 1;
-  np->ustack = stack;
+  np->ustack   = stack;
 
-  // copy trapframe
+  // Copy trapframe from parent.
   *np->tf = *curproc->tf;
 
-  // user stack setup
+  // Set up user stack: start at top of this one-page stack region.
   sp = (uint)stack + PGSIZE;
-  sp -= 4; *(uint*)sp = 0xffffffff; // fake return
-  sp -= 4; *(uint*)sp = (uint)arg2;
-  sp -= 4; *(uint*)sp = (uint)arg1;
+
+  // Fake return address for the thread function.
+  sp -= 4;
+  *(uint*)sp = 0xffffffff;
+
+  // Push arg2, arg1.
+  sp -= 4;
+  *(uint*)sp = (uint)arg2;
+  sp -= 4;
+  *(uint*)sp = (uint)arg1;
 
   np->tf->esp = sp;
   np->tf->eip = (uint)fcn;
 
-  // duplicate file descriptors
+  // Copy file descriptors.
   for(i = 0; i < NOFILE; i++)
     if(curproc->ofile[i])
       np->ofile[i] = filedup(curproc->ofile[i]);
@@ -281,10 +294,68 @@ clone(void (*fcn)(void*, void*), void *arg1, void *arg2, void *stack)
 }
 
 
-
 // Exit the current process.  Does not return.
 // An exited process remains in the zombie state
 // until its parent calls wait() to find out it exited.
+// void
+// exit(void)
+// {
+//   struct proc *curproc = myproc();
+//   struct proc *p;
+//   int fd;
+//
+//   if(curproc == initproc)
+//     panic("init exiting");
+//
+//   // Close all open files.
+//   for(fd = 0; fd < NOFILE; fd++){
+//     if(curproc->ofile[fd]){
+//       fileclose(curproc->ofile[fd]);
+//       curproc->ofile[fd] = 0;
+//     }
+//   }
+//
+//   begin_op();
+//   iput(curproc->cwd);
+//   end_op();
+//   curproc->cwd = 0;
+//
+//   acquire(&ptable.lock);
+//
+//   // Parent might be sleeping in wait().
+//   wakeup1(curproc->parent);
+//
+//   // Pass abandoned children to init.
+//   for(p = ptable.proc; p < &ptable.proc[NPROC]; p++){
+//     if(p->parent == curproc){
+//       p->parent = initproc;
+//       if(p->state == ZOMBIE)
+//         wakeup1(initproc);
+//     }
+//   }
+//
+//
+//   int other = 0;
+//   for(p = ptable.proc; p < &ptable.proc[NPROC]; p++){
+//     if(p != curproc && p->state != UNUSED && p->pgdir == curproc->pgdir){
+//       other = 1;   // another thread shares memory
+//       break;
+//     }
+//   }
+//
+//   if(!other){
+//     // last thread → free address space
+//     freevm(curproc->pgdir);
+//   }
+//
+//   // Jump into the scheduler, never to return.
+//   curproc->state = ZOMBIE;
+//   sched();
+//   panic("zombie exit");
+// }
+
+
+
 void
 exit(void)
 {
@@ -322,17 +393,16 @@ exit(void)
     }
   }
 
-
+  // If this is the last process/thread using this page table,
+  // free the address space now.
   int other = 0;
   for(p = ptable.proc; p < &ptable.proc[NPROC]; p++){
     if(p != curproc && p->state != UNUSED && p->pgdir == curproc->pgdir){
-      other = 1;   // another thread shares memory
+      other = 1;
       break;
     }
   }
-
   if(!other){
-    // last thread → free address space
     freevm(curproc->pgdir);
   }
 
@@ -342,8 +412,108 @@ exit(void)
   panic("zombie exit");
 }
 
+
+
+
+int
+join(void **stack)
+{
+  struct proc *p;
+  int havekids, pid;
+  struct proc *curproc = myproc();
+
+  acquire(&ptable.lock);
+  for(;;){
+    havekids = 0;
+
+    for(p = ptable.proc; p < &ptable.proc[NPROC]; p++){
+      if(p->parent != curproc)
+        continue;
+      if(!p->isthread)
+        continue;
+      if(p->pgdir != curproc->pgdir)
+        continue;
+
+      havekids = 1;
+
+      if(p->state == ZOMBIE){
+        pid = p->pid;
+        if(stack)
+          *stack = p->ustack;
+
+        // Free kernel stack and reclaim proc slot.
+        kfree(p->kstack);
+        p->kstack = 0;
+        p->state  = UNUSED;
+        p->pid    = 0;
+        p->parent = 0;
+        p->name[0] = 0;
+        p->killed = 0;
+        p->ustack = 0;
+        p->isthread = 0;
+
+        release(&ptable.lock);
+        return pid;
+      }
+    }
+
+    if(!havekids || curproc->killed){
+      release(&ptable.lock);
+      return -1;
+    }
+
+    sleep(curproc, &ptable.lock);
+  }
+}
+
+
 // Wait for a child process to exit and return its pid.
 // Return -1 if this process has no children.
+//
+
+// int
+// wait(void)
+// {
+//   struct proc *p;
+//   int havekids, pid;
+//   struct proc *curproc = myproc();
+//   
+//   acquire(&ptable.lock);
+//   for(;;){
+//     // Scan through table looking for exited children.
+//     havekids = 0;
+//     for(p = ptable.proc; p < &ptable.proc[NPROC]; p++){
+//       if(p->parent != curproc || p->isthread)
+//          continue;   // if parent of thread OR real thread then  skiphavekids = 1;
+//       if(p->state == ZOMBIE){
+//         // Found one.
+//         pid = p->pid;
+//         kfree(p->kstack);
+//         p->kstack = 0;
+//         freevm(p->pgdir);
+//         p->pid = 0;
+//         p->parent = 0;
+//         p->name[0] = 0;
+//         p->killed = 0;
+//         p->state = UNUSED;
+//         release(&ptable.lock);
+//         return pid;
+//       }
+//     }
+//
+//     // No point waiting if we don't have any children.
+//     if(!havekids || curproc->killed){
+//       release(&ptable.lock);
+//       return -1;
+//     }
+//
+//     // Wait for children to exit.  (See wakeup1 call in proc_exit.)
+//     sleep(curproc, &ptable.lock);  //DOC: wait-sleep
+//   }
+// }
+//
+
+
 int
 wait(void)
 {
@@ -353,22 +523,26 @@ wait(void)
   
   acquire(&ptable.lock);
   for(;;){
-    // Scan through table looking for exited children.
     havekids = 0;
+    // Scan through table looking for exited children.
     for(p = ptable.proc; p < &ptable.proc[NPROC]; p++){
+      // Only care about real children that are not threads.
       if(p->parent != curproc || p->isthread)
-         continue;   // if parent of thread OR real thread then  skiphavekids = 1;
+        continue;
+      havekids = 1;
       if(p->state == ZOMBIE){
         // Found one.
         pid = p->pid;
         kfree(p->kstack);
         p->kstack = 0;
-        freevm(p->pgdir);
+        // Its address space was already freed in exit() if needed.
         p->pid = 0;
         p->parent = 0;
         p->name[0] = 0;
         p->killed = 0;
         p->state = UNUSED;
+        p->ustack = 0;
+        p->isthread = 0;
         release(&ptable.lock);
         return pid;
       }
@@ -380,10 +554,13 @@ wait(void)
       return -1;
     }
 
-    // Wait for children to exit.  (See wakeup1 call in proc_exit.)
-    sleep(curproc, &ptable.lock);  //DOC: wait-sleep
+    // Wait for children to exit.
+    sleep(curproc, &ptable.lock);
   }
 }
+
+
+
 
 //PAGEBREAK: 42
 // Per-CPU process scheduler.
