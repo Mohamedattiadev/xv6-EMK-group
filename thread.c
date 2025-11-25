@@ -2,10 +2,6 @@
 #include "stat.h"
 #include "user.h"
 
-// =============================================================
-// Ticket lock implementation
-// =============================================================
-
 // atomic fetch_and_add using x86's xaddl
 static inline uint
 fetch_and_add(volatile uint *var, uint value)
@@ -38,9 +34,6 @@ lock_release(lock_t *lock)
   lock->turn++;
 }
 
-// =============================================================
-// User-level threads built on clone() / join()
-// =============================================================
 
 int
 thread_create(void (*start_routine)(void*, void*), void *arg1, void *arg2)
@@ -78,8 +71,6 @@ thread_join(void)
   if(pid < 0)
     return -1;
 
-  // DO NOT free(stack) here because we don't have the original malloc ptr.
-  // All user memory is freed when the process exits anyway.
   return pid;
 }
 
